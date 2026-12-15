@@ -9,7 +9,7 @@ static void rydRegisterDefaults(void) {
     dispatch_once(&once, ^{
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{
             EnabledKey: @YES,
-            ForceActionBarCountsKey: @YES,
+            ForceActionBarCountsKey: @NO,
         }];
     });
 }

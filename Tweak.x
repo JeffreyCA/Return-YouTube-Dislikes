@@ -318,11 +318,14 @@ static ASDisplayNode *metadataCounterNode(ASDisplayNode *node) {
         [children[1] isKindOfClass:%c(YTRollingNumberNode)] &&
         [children[2] isKindOfClass:%c(ELMContainerNode)])
         return children[0];
-    // Non-live statistics use a single styled text node after the channel handle.
-    if (children.count == 2 &&
-        [children[0] isKindOfClass:%c(ELMTextNode)] &&
-        [children[1] isKindOfClass:%c(ELMTextNode)])
-        return children[1];
+    // Some layouts wrap the channel handle in a container beside the statistics.
+    if (children.count == 2 && [children[1] isKindOfClass:%c(ELMTextNode)]) {
+        ASDisplayNode *handle = children[0];
+        if ([handle isKindOfClass:%c(ELMContainerNode)] && handle.yogaChildren.count == 1)
+            handle = handle.yogaChildren.firstObject;
+        if ([handle isKindOfClass:%c(ELMTextNode)])
+            return children[1];
+    }
     for (ASDisplayNode *child in children) {
         ASDisplayNode *counter = metadataCounterNode(child);
         if (counter) return counter;
