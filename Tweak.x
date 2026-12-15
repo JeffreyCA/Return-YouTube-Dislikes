@@ -842,6 +842,10 @@ static const void *RYDCountLabelKey = &RYDCountLabelKey;
 static const void *RYDCountVideoKey = &RYDCountVideoKey;
 static const void *RYDCountIsLikeKey = &RYDCountIsLikeKey;
 
+static BOOL rydActionBarCountsEnabled(void) {
+    return TweakEnabled() && ForceShowActionBarCounts();
+}
+
 static BOOL rydIsActionBarCountButton(NSString *identifier, BOOL *isLike) {
     if ([identifier isEqualToString:RYDVideoLikeButtonID]) {
         if (isLike) *isLike = YES;
@@ -951,7 +955,8 @@ static void rydLoadCountLabel(UIView *button, UIView *label) {
     BOOL isLike = [objc_getAssociatedObject(label, RYDCountIsLikeKey) boolValue];
     getVoteFromVideoWithHandler(cache, videoId, maxRetryCount, ^(NSDictionary *data, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!ForceShowActionBarCounts() || label.superview == nil) return;
+            if (!rydActionBarCountsEnabled() || !label.superview ||
+                ![objc_getAssociatedObject(label, RYDCountVideoKey) isEqualToString:videoId]) return;
             NSString *count = isLike ? (error ? FAILED : getNormalizedLikes(getLikeData(data), nil)) : getNormalizedDislikes(getDislikeData(data), error);
             rydSetCountText(label, count);
             rydPlaceCountLabel(label.superview, label);
@@ -1025,15 +1030,12 @@ static BOOL rydButtonHasOwnCount(UIView *button) {
 
 static void rydRemoveCountLabel(UIView *button);
 
-static void rydAttachCountLabel(UIView *button, BOOL isLike) {
-    if (!TweakEnabled() || !ForceShowActionBarCounts() || !button) return;
-    YTSlimVideoDetailsActionView *actionView = rydEnclosingActionView(button);
-    UIView *host = actionView ?: button;
-    if (!actionView && rydButtonHasOwnCount(button)) {
-        rydRemoveCountLabel(button);
-        return;
-    }
+static void rydAttachCountLabel(UIView *host, BOOL isLike) {
     UIView *label = objc_getAssociatedObject(host, RYDCountLabelKey);
+    if (label && [objc_getAssociatedObject(label, RYDCountIsLikeKey) boolValue] != isLike) {
+        rydRemoveCountLabel(host);
+        label = nil;
+    }
     if (!label) {
         Class formattedClass = %c(YTFormattedStringLabel);
         if (formattedClass) {
@@ -1067,44 +1069,37 @@ static void rydRemoveCountLabel(UIView *button) {
     objc_setAssociatedObject(button, RYDCountLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static BOOL rydSlimCountButton(YTSlimVideoDetailsActionView *view, BOOL *isLike) {
+    if (!rydActionBarCountsEnabled()) return NO;
+    YTISlimMetadataButtonSupportedRenderers *renderer;
+    @try {
+        renderer = [view valueForKey:@"_supportedRenderer"];
+    } @catch (NSException *ex) {
+        if (![ex.name isEqualToString:NSUndefinedKeyException]) @throw;
+        HBLogDebug(@"RYD: No supported renderer on %@", view.class);
+        return NO;
+    }
+    BOOL like = [renderer respondsToSelector:@selector(slimButton_isLikeButton)] && [renderer slimButton_isLikeButton];
+    if (isLike) *isLike = like;
+    return like || ([renderer respondsToSelector:@selector(slimButton_isDislikeButton)] && [renderer slimButton_isDislikeButton]);
+}
+
 %hook YTSlimVideoDetailsActionView
 
 - (CGSize)sizeThatFits:(CGSize)size {
     CGSize fit = %orig;
-    if (fit.height < 1)
-        return fit;
-    id renderer = nil;
-    @try {
-        renderer = [self valueForKey:@"_supportedRenderer"];
-    } @catch (id ex) {
-        return fit;
-    }
-    if (![renderer respondsToSelector:@selector(slimButton_isLikeButton)])
-        return fit;
-    BOOL isLike = [renderer slimButton_isLikeButton];
-    BOOL isDislike = [renderer respondsToSelector:@selector(slimButton_isDislikeButton)] && [renderer slimButton_isDislikeButton];
-    if (!isLike && !isDislike)
-        return fit;
-    fit.height += 16;
+    if (fit.height >= 1 && rydSlimCountButton(self, NULL))
+        fit.height += 16;
     return fit;
 }
 
 - (void)layoutSubviews {
     %orig;
-    id renderer = nil;
-    @try {
-        renderer = [self valueForKey:@"_supportedRenderer"];
-    } @catch (id ex) {
-        return;
-    }
-    if (![renderer respondsToSelector:@selector(slimButton_isLikeButton)]) return;
-    BOOL isLike = [renderer slimButton_isLikeButton];
-    BOOL isDislike = [renderer respondsToSelector:@selector(slimButton_isDislikeButton)] && [renderer slimButton_isDislikeButton];
-    if (!isLike && !isDislike) {
+    BOOL isLike = NO;
+    if (rydSlimCountButton(self, &isLike))
+        rydAttachCountLabel(self, isLike);
+    else
         rydRemoveCountLabel(self);
-        return;
-    }
-    rydAttachCountLabel(self, isLike);
 }
 
 - (void)updateVisibility {
@@ -1116,37 +1111,33 @@ static void rydRemoveCountLabel(UIView *button) {
 
 %end
 
+static void rydUpdateCountLabel(UIView *view, NSString *identifier) {
+    if (!view) return;
+    UIView *existing = objc_getAssociatedObject(view, RYDCountLabelKey);
+    BOOL isLike = NO;
+    BOOL isCountButton = rydIsActionBarCountButton(identifier, &isLike);
+    if (!existing && !isCountButton) return;
+    // The legacy action view manages its own label in layoutSubviews.
+    if ([view isKindOfClass:%c(YTSlimVideoDetailsActionView)]) return;
+    if (!isCountButton || !rydActionBarCountsEnabled() || rydEnclosingActionView(view) || rydButtonHasOwnCount(view)) {
+        rydRemoveCountLabel(view);
+        return;
+    }
+    rydAttachCountLabel(view, isLike);
+}
+
 %hook ASDisplayNode
 
 - (void)setAccessibilityIdentifier:(NSString *)identifier {
     %orig;
-    if (!self.isNodeLoaded || rydEnclosingActionView(self.view)) return;
-    BOOL isLike = NO;
-    if (rydIsActionBarCountButton(identifier, &isLike))
-        rydAttachCountLabel(self.view, isLike);
+    if (self.isNodeLoaded && !self.isLayerBacked)
+        rydUpdateCountLabel(self.view, identifier);
 }
 
 - (void)layout {
     %orig;
-    if (!self.isNodeLoaded) return;
-    UIView *view = self.view;
-    if (!view || rydEnclosingActionView(view)) return;
-    UIView *existing = objc_getAssociatedObject(view, RYDCountLabelKey);
-    BOOL isCountButton = rydIsActionBarCountButton(self.accessibilityIdentifier, NULL);
-    if (!existing && !isCountButton) return;
-    if (!ForceShowActionBarCounts() || rydButtonHasOwnCount(view)) {
-        rydRemoveCountLabel(view);
-        return;
-    }
-    if (existing) {
-        rydPlaceCountLabel(view, existing);
-        if (objc_getAssociatedObject(existing, RYDCountVideoKey) == nil)
-            rydLoadCountLabel(view, existing);
-        return;
-    }
-    BOOL isLike = NO;
-    if (rydIsActionBarCountButton(self.accessibilityIdentifier, &isLike))
-        rydAttachCountLabel(view, isLike);
+    if (self.isNodeLoaded && !self.isLayerBacked)
+        rydUpdateCountLabel(self.view, self.accessibilityIdentifier);
 }
 
 %end
