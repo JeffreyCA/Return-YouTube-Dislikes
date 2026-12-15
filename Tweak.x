@@ -16,6 +16,7 @@
 @end
 
 static NSCache <NSString *, NSDictionary *> *cache;
+static NSString *localizedLikeText;
 NSString *localizedDislikeText = nil;
 
 extern NSBundle *RYDBundle();
@@ -242,6 +243,27 @@ static void updateMetadataRollingNumber(YTRollingNumberNode *node) {
     setRollingNumberText(view, state.renderedText, view.updatedCountNumber, nil);
 }
 
+static BOOL metadataIsLikeCount(NSString *text) {
+    if (!text.length || [text rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound)
+        return NO;
+    if ([localizedLikeText caseInsensitiveCompare:@"Likes"] == NSOrderedSame)
+        return [text rangeOfString:@"(?i)\\blikes?\\b" options:NSRegularExpressionSearch].location != NSNotFound;
+    return [text localizedCaseInsensitiveContainsString:localizedLikeText];
+}
+
+static NSUInteger metadataDislikeInsertionIndex(NSString *text) {
+    NSRange first = [text rangeOfString:@"\\s{2,}" options:NSRegularExpressionSearch];
+    if (first.location == NSNotFound || first.location == 0) return NSNotFound;
+
+    // Views can precede likes. Keep dislikes after views when likes are hidden.
+    NSUInteger start = NSMaxRange(first);
+    NSRange next = [text rangeOfString:@"\\s{2,}" options:NSRegularExpressionSearch
+        range:NSMakeRange(start, text.length - start)];
+    NSUInteger end = next.location == NSNotFound ? text.length : next.location;
+    NSString *second = [text substringWithRange:NSMakeRange(start, end - start)];
+    return metadataIsLikeCount(second) ? end : first.location;
+}
+
 static void updateMetadataTextNode(ELMTextNode *node) {
     RYDMetadataState *state = node.rydMetadata;
     if (!state || state.textNode != node) return;
@@ -254,8 +276,8 @@ static void updateMetadataTextNode(ELMTextNode *node) {
         return;
     }
     NSAttributedString *original = state.originalAttributedText;
-    NSRange separator = [original.string rangeOfString:@"\\s{2,}" options:NSRegularExpressionSearch];
-    if (!original.length || separator.location == NSNotFound || separator.location == 0) {
+    NSUInteger insertionIndex = metadataDislikeInsertionIndex(original.string);
+    if (insertionIndex == NSNotFound) {
         HBLogDebug(@"RYD: Unsupported metadata text separators");
         return;
     }
@@ -267,11 +289,11 @@ static void updateMetadataTextNode(ELMTextNode *node) {
             [original.string characterAtIndex:index + 1] != ' ')
             [updated replaceCharactersInRange:NSMakeRange(index, 1) withString:@" "];
     }
-    NSDictionary *attributes = [original attributesAtIndex:separator.location - 1 effectiveRange:nil];
+    NSDictionary *attributes = [original attributesAtIndex:insertionIndex - 1 effectiveRange:nil];
     NSString *countText = [metadataDislikeText(state) stringByReplacingOccurrencesOfString:@" " withString:@" "];
     NSAttributedString *dislikes = [[NSAttributedString alloc]
         initWithString:[NSString stringWithFormat:@"  %@", countText] attributes:attributes];
-    [updated insertAttributedString:dislikes atIndex:separator.location];
+    [updated insertAttributedString:dislikes atIndex:insertionIndex];
     state.renderedText = updated.string;
     node.attributedText = updated;
 }
@@ -312,12 +334,14 @@ static CGFloat metadataSeparatorWidth(RYDMetadataState *state) {
 
 static ASDisplayNode *metadataCounterNode(ASDisplayNode *node) {
     NSArray<ASDisplayNode *> *children = node.yogaChildren;
-    // This metadata component groups the likes counter, views counter, and age/more text.
+    // The two rolling counters can also appear in either order.
     if (children.count == 3 &&
         [children[0] isKindOfClass:%c(YTRollingNumberNode)] &&
         [children[1] isKindOfClass:%c(YTRollingNumberNode)] &&
-        [children[2] isKindOfClass:%c(ELMContainerNode)])
-        return children[0];
+        [children[2] isKindOfClass:%c(ELMContainerNode)]) {
+        YTRollingNumberView *second = [children[1] valueForKey:@"_rollingNumberView"];
+        return metadataIsLikeCount(second.updatedCount) ? children[1] : children[0];
+    }
     // Some layouts wrap the channel handle in a container beside the statistics.
     if (children.count == 2 && [children[1] isKindOfClass:%c(ELMTextNode)]) {
         ASDisplayNode *handle = children[0];
@@ -1143,6 +1167,7 @@ static void rydRemoveCountLabel(UIView *button) {
         });
     }
     [[NSBundle bundleWithPath:[NSString stringWithFormat:@"%@/Frameworks/Module_Framework.framework", NSBundle.mainBundle.bundlePath]] load];
+    localizedLikeText = [NSBundle.mainBundle localizedStringForKey:@"offline.watch.likes_factoid_label" value:@"Likes" table:nil];
     localizedDislikeText = [RYDBundle() localizedStringForKey:@"DISLIKES"
         value:_LOC([NSBundle mainBundle], @"offline.dislike") table:nil];
     %init;
